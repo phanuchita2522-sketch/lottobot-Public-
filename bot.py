@@ -940,8 +940,8 @@ def cmd_webapi(a):
 
 
 # ---------------------------------------------------------------- live: วนดึงถี่ ๆ เฉพาะช่วงออกผล แล้วเผยแพร่ทันทีที่เปลี่ยน
-LIVE_WINDOWS = {   # ชนิด: (เริ่ม, สิ้นสุด) นาทีของวันเวลาไทย · ฮานอยออกราว 17:00-18:30 · ลาวราว 20:30 (จันทร์-ศุกร์)
-    "hanoi": (16 * 60 + 30, 19 * 60 + 30), "hanoi_sp": (16 * 60 + 30, 19 * 60 + 30), "hanoi_vip": (16 * 60 + 30, 19 * 60 + 30),
+LIVE_WINDOWS = {   # ชนิด: (เริ่ม, สิ้นสุด) นาทีของวันเวลาไทย · ออกผลฮานอย: เฉพาะกิจ 16:30 · พิเศษ 17:30 · ปกติ 18:30 · VIP 19:30 · ลาว ~20:30 (จ-ศ) — เผื่อต้นทางช้า ~1 ชม.
+    "hanoi": (16 * 60 + 30, 20 * 60 + 30), "hanoi_sp": (16 * 60 + 30, 19 * 60 + 30), "hanoi_vip": (16 * 60 + 30, 21 * 60),
     "hanoi_ex": (16 * 60 + 30, 19 * 60 + 30), "lao": (20 * 60, 22 * 60)}
 LIVE_DAYS = {"lao": range(0, 5)}
 
@@ -993,6 +993,16 @@ def publish(out, msg, deploy=True):
         r = _run("gh", "workflow", "run", "deploy.yml", "--ref", "main")
         log("  ✔ push แล้ว" + (" + สั่ง deploy" if r.returncode == 0 else f" (สั่ง deploy ไม่ได้: {(r.stderr or '')[:100]})"))
     return True
+
+
+def deploy_failed():
+    """True ถ้ารัน deploy.yml ล่าสุดจบด้วย failure (ผลถูก push แล้วแต่หน้าเว็บ Pages ไม่อัปเดต) — ตรวจไม่ได้ = False"""
+    r = _run("gh", "run", "list", "--workflow", "deploy.yml", "--limit", "1", "--json", "status,conclusion")
+    try:
+        j = json.loads(r.stdout or "[]")
+        return bool(j) and j[0].get("status") == "completed" and j[0].get("conclusion") == "failure"
+    except (ValueError, AttributeError, TypeError):
+        return False
 
 
 PEEK_URL = "https://api.lotteryresulte.org/results"   # แจกฟรี · มีแค่เลข 3/2 ตัว — ใช้เป็นสัญญาณ "ผลออกแล้ว" เท่านั้น ไม่เผยแพร่เลขจากที่นี่
@@ -1078,9 +1088,19 @@ def cmd_live(a):
             if a.publish and time.time() - st["last_pub"] >= 20:
                 r = publish(a.out, "live update", deploy=True)
                 st["last_pub"] = time.time()
+                if r is True:
+                    st["verify"] = time.time() + 150; st["verify_n"] = 0   # ตรวจว่า deploy สำเร็จจริง ไม่งั้นสั่งใหม่
                 if r == "retry":
                     st["api"] = 0; st["page"] = {}; new = live_snapshot(a.out)
             sig = live_snapshot(a.out)
+        if st.get("verify") and time.time() >= st["verify"]:
+            if deploy_failed() and st.get("verify_n", 0) < 3:
+                st["verify_n"] = st.get("verify_n", 0) + 1
+                r = _run("gh", "workflow", "run", "deploy.yml", "--ref", "main")
+                log(f"  ⚠ deploy ล่าสุดล้มเหลว — สั่ง deploy ใหม่ (ครั้งที่ {st['verify_n']})" + ("" if r.returncode == 0 else f" สั่งไม่ได้: {(r.stderr or '')[:100]}"))
+                st["verify"] = time.time() + 150
+            else:
+                st["verify"] = 0
         today = now.date()
         for l in pending:   # ผลของวันนี้ออกแล้ว: ยืนยันซ้ำ 1 รอบแล้วหยุดเฝ้าชนิดนั้น (กันเลขแก้ไขทีหลัง)
             if live_done(a.out, l, today):
